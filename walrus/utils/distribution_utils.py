@@ -9,6 +9,8 @@ from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 from torch.distributed.fsdp import MixedPrecision, ShardingStrategy
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy, size_based_auto_wrap_policy
 
+from walrus.utils.device_utils import get_device_type
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,18 +32,19 @@ def configure_distribution(cfg):
 
     # NOTE - Documentation suggests you do not need torch.cuda.set_device(local_rank) when using
     # device_mesh, but I got errors until I set it in train.py.
+    device_type = get_device_type()
     if cfg.distribution.distribution_type.upper() == "LOCAL":
         return None
     elif cfg.distribution.distribution_type.upper() == "HSDP":
         # HSDP is DDP across nodes, FSDP within nodes - useful if  intra-node xfer speed >>> inter-node xfer speed
         mesh = init_device_mesh(
-            "cuda",
+            device_type,
             (world_size // local_world_size, local_world_size),
             mesh_dim_names=("ddp", "fsdp"),
         )
     else:
         mesh = init_device_mesh(
-            "cuda",
+            device_type,
             (world_size,),
             mesh_dim_names=(cfg.distribution.distribution_type.lower(),),
         )

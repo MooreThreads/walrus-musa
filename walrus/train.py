@@ -19,6 +19,10 @@ from walrus.optim.optim_utils import (
 )
 from walrus.trainer.checkpoints import CheckPointLoader
 from walrus.trainer.training import Trainer
+from walrus.utils.device_utils import (
+    get_default_device,
+    set_device,
+)
 from walrus.utils.distribution_utils import (
     configure_distribution,
     distribute_model,
@@ -153,11 +157,8 @@ def train(
     logger.info(
         f"Assigning distribution strategy: {cfg.distribution.distribution_type}"
     )
-    if torch.cuda.is_available():
-        device = torch.device(f"cuda:{int(local_rank)}")
-        torch.cuda.set_device(device)
-    else:
-        device = torch.device("cpu")
+    device = get_default_device(local_rank)
+    set_device(device)
 
     model = model.to(device)
     model = distribute_model(model, cfg, device_mesh)

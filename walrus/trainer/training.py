@@ -34,6 +34,16 @@ from walrus.trainer.normalization_strat import (
     normalize_target,
 )
 
+from walrus.utils.device_utils import (
+    empty_cache,
+    get_default_device,
+    max_memory_allocated,
+    patch_the_well_spectral_for_musa,
+    reset_peak_memory_stats,
+)
+
+patch_the_well_spectral_for_musa()
+
 logger = logging.getLogger(__name__)
 
 
@@ -143,7 +153,7 @@ class Trainer:
         validation_trajectory_metrics: Optional[list[Metric]] = None,
         batch_aggregation_fns: list[Callable] = [torch.mean],
         lr_scheduler: Optional[torch.optim.lr_scheduler._LRScheduler] = None,
-        device=torch.device("cuda"),
+        device: Optional[torch.device] = None,
         device_mesh: Optional[torch.distributed.device_mesh.DeviceMesh] = None,
         sampling_rank_strategy: Literal["gpu", "node", "world"] = "node",
         reuse_batches: bool = False,
@@ -291,7 +301,7 @@ class Trainer:
         self.num_detailed_logs = num_detailed_logs
         self.gradient_log_level = gradient_log_level
         self.log_interval = log_interval
-        self.device = device
+        self.device = device if device is not None else get_default_device()
         self.model = model
         self.datamodule = datamodule
         self.optimizer = optimizer
@@ -807,14 +817,13 @@ class Trainer:
                                     else:
                                         rank_loss_dict[loss_name] = batch_losses
                     total_time = time.time() - start_time
-                    max_mem_GB = torch.cuda.max_memory_allocated() / 1024**3
+                    max_mem_GB = max_memory_allocated(self.device) / 1024**3
                     # Only print out if local device actually doing something
                     if rank_assignment == self.sync_group_rank:
                         logger.info(
                             f"{valid_or_test}: {dset_name}, Batch {j + 1}/{denom}, Rank {self.rank:>3}: Field-time-averaged VRMSE {vrmse:7.4f}, mem {max_mem_GB:5.2f} GB, total_time {total_time:5.3f}s, model {model_time:5.4f}s"
                         )
-                    if torch.cuda.is_available():
-                        torch.cuda.reset_peak_memory_stats()
+                    reset_peak_memory_stats(self.device)
                     count += 1
                     # Do some detailed outputs on rank 0 if specified
                     if (
@@ -1132,7 +1141,7 @@ class Trainer:
                 dataloader
             )  # Unscale loss for accurate measure.
 
-            max_mem_GB = torch.cuda.max_memory_allocated() / 1024**3
+            max_mem_GB = max_memory_allocated(self.device) / 1024**3
             if i % self.log_interval == 0:
                 timing = (time.time() - interval_start) / self.log_interval
                 interval_start = time.time()
@@ -1140,8 +1149,7 @@ class Trainer:
                     f"Epoch {epoch:>4}, Batch {i + 1}/{len(dataloader)}, Rank {self.rank:>3}, SyncStep: {update_grad}:\n\t Data: {current_metadata.dataset_name:<32}, loss {(grad_acc_steps * loss.item()) ** 0.5:7.4f}, mem {max_mem_GB:5.2f} GB, total_time {timing:5.3f}s, data {data_time:5.4f}s, fwd {forward_time:5.3f}s, bw {backward_time:5.3f}s, opt {optimizer_time:5.3f}s"
                 )
             # Log times and memory stats to wandb - I don't trust wandb numbers
-            if torch.cuda.is_available():
-                torch.cuda.reset_peak_memory_stats()
+            reset_peak_memory_stats(self.device)
             batch_start = time.time()
             # Log elapsed times in train_log - NOTE: only accurate if cuda syncing, but can be interpretted either way
             train_logs["avg_data_loading_time"] = train_logs.get(
@@ -1252,7 +1260,7 @@ class Trainer:
             if self.is_distributed:
                 train_dataloader.sampler.set_epoch(epoch)
             # Empty mem caches before train loop
-            torch.cuda.empty_cache()
+            empty_cache(self.device)
             gc.collect()
             logger.info(f"Epoch {epoch}/{self.max_epoch}: starting training")
             train_loss, train_logs = self.train_one_epoch(epoch, train_dataloader)
@@ -1263,7 +1271,7 @@ class Trainer:
             if self.wandb_logging and self.rank == 0:
                 wandb.log(train_logs)
             # Empty mem caches before val
-            torch.cuda.empty_cache()
+            empty_cache(self.device)
             gc.collect()
 
             # Recreate loader every time so we're using same data in val
